@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Upload generated Shorts batch to Instagram account."""
+"""Upload generated Shorts batch to Instagram account with robust error handling."""
 
 import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -168,6 +170,32 @@ def login_account(sessionid):
     return client
 
 
+def safe_upload(client, item, trial=False, max_retries=3):
+    """Try to upload with retries and exponential backoff."""
+    for attempt in range(max_retries):
+        try:
+            cover = item["cover"] or ensure_thumbnail(Path(item["path"]))
+            media = client.clip_upload(
+                Path(item["path"]), item["caption"], thumbnail=cover,
+                trial=trial
+            )
+            return media, None
+        except Exception as exc:
+            err_msg = str(exc)
+            if "rate limit" in err_msg.lower() or "try again later" in err_msg.lower():
+                wait_time = (attempt + 1) * 30
+                print(f"  Rate limit hit, waiting {wait_time}s before retry {attempt+1}/{max_retries}...")
+                time.sleep(wait_time)
+            else:
+                if attempt < max_retries - 1:
+                    wait_time = 5 * (attempt + 1)
+                    print(f"  Error, retrying in {wait_time}s: {err_msg[:100]}...")
+                    time.sleep(wait_time)
+                else:
+                    return None, exc
+    return None, Exception("Max retries exceeded")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--account", required=True, help="account folder, for example account_2")
@@ -178,6 +206,8 @@ def main():
     parser.add_argument("--trial", action="store_true", help="send one trial reel instead of the full batch")
     parser.add_argument("--pause-seconds", type=int, default=60,
                         help="wait between normal uploads (default: 60)")
+    parser.add_argument("--max-retries", type=int, default=3,
+                        help="max upload retry attempts (default: 3)")
     args = parser.parse_args()
 
     try:
@@ -215,12 +245,18 @@ def main():
             if posted_count and not args.trial and args.pause_seconds > 0:
                 print(f"Waiting {args.pause_seconds}s before the next upload...")
                 time.sleep(args.pause_seconds)
-            cover = item["cover"] or ensure_thumbnail(Path(item["path"]))
             print(f"Uploading {item['name']}...")
-            media = client.clip_upload(
-                Path(item["path"]), item["caption"], thumbnail=cover,
-                trial=args.trial
-            )
+            media, exc = safe_upload(client, item, trial=args.trial, max_retries=args.max_retries)
+            if exc:
+                print(f"  Failed after retries: {type(exc).__name__}: {exc}")
+                uploaded[item["name"]] = {
+                    "status": "failed",
+                    "caption_sha256": item["caption_sha256"],
+                    "posted_at": datetime.now(timezone.utc).isoformat(),
+                    "error": str(exc)[:200],
+                }
+                save_state(state_file, state)
+                continue
             uploaded[item["name"]] = {
                 "status": "trial" if args.trial else "posted",
                 "media_pk": str(getattr(media, "pk", "")),
