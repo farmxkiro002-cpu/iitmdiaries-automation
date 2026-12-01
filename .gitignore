@@ -1,0 +1,23 @@
+# aname - Instagram Content Automation
+# See https://help.github.com/articles/ignoring-files/
+
+# PyCache
+__pycache__/
+*.pyc
+*.pyo
+**/.python-version
+
+# Temporary state files
+*.tmp
+instagram_uploads_*.json
+
+# Downloaded media (generated during runtime)
+raw/*.mp4
+raw/*.jpg
+shorts/batch_*/
+
+# Environment files
+.env
+
+# OS generated files
+.DS_Store
